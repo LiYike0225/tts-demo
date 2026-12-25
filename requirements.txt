@@ -1,0 +1,7 @@
+# 默认后端（edge，无需 API key）所需的全部依赖
+edge-tts>=7.4,<8
+python-dotenv>=1.0
+
+# 可选后端另装：
+#   本地开源模型 Kokoro：pip install -r requirements-kokoro.txt
+#   阿里云 CosyVoice：   pip install -r requirements-cosyvoice.txt

@@ -1,0 +1,5 @@
+# 可选：本地开源模型 Kokoro-82M v1.1-zh（无需 API key，首次运行自动下载约 220 MB 模型文件）
+# 注意：misaki-fork 目前没有 Python 3.13 的安装包，这个后端请用 Python 3.10 ~ 3.12 建虚拟环境
+kokoro-onnx>=0.6,<0.7
+misaki-fork[zh]>=0.9
+soundfile>=0.13

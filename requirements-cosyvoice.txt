@@ -1,0 +1,2 @@
+# 可选：阿里云百炼 CosyVoice（需要 DASHSCOPE_API_KEY，见 .env.example）
+dashscope>=2.1,<3
