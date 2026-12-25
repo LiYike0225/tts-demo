@@ -1,0 +1,4 @@
+# 可选：语音助手（python assistant.py）
+-r requirements.txt
+ollama>=0.6,<1        # 默认的本地模型后端（另需安装 Ollama 本体，见 README）
+anthropic>=2.25,<3    # 可选的 Claude API 后端（按量付费）

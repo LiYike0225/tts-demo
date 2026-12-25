@@ -1,6 +1,6 @@
 # 中文语音生成（TTS）小 demo
 
-输入一段中文文本，一条命令生成语音文件，可以调语速、换音色。有命令行和网页界面两种用法，三个可切换的后端：
+输入一段中文文本，一条命令生成语音文件，可以调语速、换音色。有命令行和网页界面两种用法，还可以接上 LLM 做成[能说话的助手](#语音助手能说话的-agent)。语音部分有三个可切换的后端：
 
 | 后端 | 是什么 | 需要 key | 本项目是否实际跑过 |
 |---|---|---|---|
@@ -36,6 +36,82 @@ python app.py
 ```
 
 然后在浏览器打开 http://127.0.0.1:7860 。按 `Ctrl+C` 停止。想在网页里用 kokoro 或 cosyvoice 后端，需要先按下面对应小节装好它们的依赖；没装或没配 key 时，页面下方的信息框会给出原因。
+
+## 语音助手：能说话的 agent
+
+`assistant.py` 把语音合成接到了一个 LLM agent 上：你打字提问，它一边生成回答一边朗读出来。
+
+```
+你的输入 → LLM（流式输出，可调用工具）→ 按句切分 → 语音合成队列 → 播放队列
+```
+
+- **边生成边说**：不等整段回答写完，第一句话生成出来就送去合成；播第一句的时候，第二句已经在合成了。
+- **会用工具**：查当前时间、算数、查天气（Open-Meteo 公开接口，不需要 key），还能换自己的音色和语速（对它说「换成男声，说快一点」）。
+- **可以打断**：说话过程中按 `Ctrl+C`，立刻停止播放，回到输入。
+- **每轮显示延迟**：首字、首句出声、全部播完各用了多久。
+
+### 运行（默认用本地模型，免费）
+
+默认的 LLM 是通过 [Ollama](https://ollama.com) 运行的本地模型 `qwen3:4b-instruct`（约 2.5 GB），不需要任何 key，不产生费用。
+
+1. 安装 Ollama（macOS 用 Homebrew；其他系统见 Ollama 官网）并下载模型：
+
+```bash
+brew install ollama
+```
+
+```bash
+ollama serve
+```
+
+另开一个终端：
+
+```bash
+ollama pull qwen3:4b-instruct
+```
+
+2. 安装依赖并启动：
+
+```bash
+pip install -r requirements-assistant.txt
+python assistant.py
+```
+
+只问一句就退出：
+
+```bash
+python assistant.py --once "北京现在天气怎么样？"
+```
+
+常用参数：`--tts kokoro` 换成本地语音模型（配合本地 LLM 可以完全离线），`--voice`、`--speed` 设初始音色和语速，`--no-play --save-dir 目录` 不出声、只把每句音频存下来，`--model` 换别的 Ollama 模型。对话中可以输入 `/voice 音色`、`/speed 倍率`、`/reset`、`/quit`。
+
+注意选不带推理（thinking）的模型。带推理的模型会先想十几秒才开口，例如 `qwen3:4b` 在本机实测要 34 秒才出第一个字，不适合语音对话。
+
+### 本机实测（Apple M3 Pro，qwen3:4b-instruct + edge 语音）
+
+| 问题 | 首字 | 首句出声 | 说明 |
+|---|---|---|---|
+| 「你好呀」 | 0.06 秒 | 约 1.5 秒 | 直接回答 |
+| 「现在几点？」 | 0.6 秒 | 约 2.6 秒 | 调用 `get_current_time` |
+| 「128 加 72 再乘以 3」 | 0.8 秒 | 约 2.3 秒 | 调用 `calculate` |
+| 「今天上海和东京哪个更冷？」 | 约 7 秒 | 约 8 秒 | 调用两次 `get_weather`，时间主要花在天气接口上 |
+
+模型刚加载时第一轮会多等几秒。首字到出声之间的 1.5 ~ 2 秒是 edge 在线合成一句话的时间。
+
+4B 的小模型偶尔会答非所问或漏掉工具调用，这是模型能力的限制，换更大的本地模型或 Claude 会好很多。
+
+### 可选：用 Claude 作为 LLM（按量付费，未实际运行验证）
+
+```bash
+python assistant.py --llm claude
+```
+
+- **会产生费用**：Claude API 按 token 计费，和 claude.ai 的订阅是分开的。默认模型 `claude-opus-5-6` 的价格是每百万 token 输入 4 美元、输出 20 美元，一轮简短对话大约 1 美分；用环境变量 `CLAUDE_MODEL=claude-haiku-5-5` 可以换成便宜约 40 倍的模型。
+- **凭据**：`ant auth login`（浏览器登录 Claude Console，不用创建 key），或设置 `ANTHROPIC_API_KEY`。ant CLI 的安装见 https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+- `claude-opus-5-6` 要求账号保留 30 天数据，零数据保留（ZDR）的组织用不了。
+- 这个后端按官方 Python SDK（anthropic 2.25）的流式工具调用写法实现，核对过参数名，也测过「没有凭据时给出提示」，但因为没有凭据，**没有真正调用过 Claude**。
+
+用 `--llm echo` 可以不调用任何模型、只测试分句和语音管线。
 
 ## 调语速和音色
 
@@ -125,8 +201,10 @@ key 只从环境变量或 `.env` 读取，代码里没有硬编码，`.env` 已�
 |---|---|
 | `tts_demo.py` | 核心代码：命令行入口加三个后端 |
 | `app.py` | 网页界面（Gradio），复用 `tts_demo.py` 里的合成函数 |
+| `assistant.py` | 语音助手：LLM agent（工具调用）加流式分句朗读 |
 | `requirements.txt` | 默认后端的依赖 |
 | `requirements-web.txt` | 网页界面的依赖 |
+| `requirements-assistant.txt` | 语音助手的依赖 |
 | `requirements-kokoro.txt` / `requirements-cosyvoice.txt` | 两个可选后端的依赖 |
 | `.env.example` | 环境变量模板 |
 | `sample_script.txt` | 30 秒左右的中文示例文案 |
