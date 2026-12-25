@@ -1,6 +1,6 @@
 # 中文语音生成（TTS）小 demo
 
-输入一段中文文本，一条命令生成语音文件，可以调语速、换音色。一个脚本、三个可切换的后端：
+输入一段中文文本，一条命令生成语音文件，可以调语速、换音色。有命令行和网页界面两种用法，三个可切换的后端：
 
 | 后端 | 是什么 | 需要 key | 本项目是否实际跑过 |
 |---|---|---|---|
@@ -25,6 +25,17 @@ python tts_demo.py --text "你好，这是我的语音生成小项目。"
 ```bash
 python tts_demo.py --file sample_script.txt
 ```
+
+## 网页界面
+
+不想用命令行的话，可以起一个本地网页：文本框、后端选择、音色下拉框、语速滑块，生成后直接在页面里播放和下载。
+
+```bash
+pip install -r requirements-web.txt
+python app.py
+```
+
+然后在浏览器打开 http://127.0.0.1:7860 。按 `Ctrl+C` 停止。想在网页里用 kokoro 或 cosyvoice 后端，需要先按下面对应小节装好它们的依赖；没装或没配 key 时，页面下方的信息框会给出原因。
 
 ## 调语速和音色
 
@@ -112,8 +123,10 @@ key 只从环境变量或 `.env` 读取，代码里没有硬编码，`.env` 已�
 
 | 文件 | 作用 |
 |---|---|
-| `tts_demo.py` | 全部代码：命令行入口加三个后端 |
+| `tts_demo.py` | 核心代码：命令行入口加三个后端 |
+| `app.py` | 网页界面（Gradio），复用 `tts_demo.py` 里的合成函数 |
 | `requirements.txt` | 默认后端的依赖 |
+| `requirements-web.txt` | 网页界面的依赖 |
 | `requirements-kokoro.txt` / `requirements-cosyvoice.txt` | 两个可选后端的依赖 |
 | `.env.example` | 环境变量模板 |
 | `sample_script.txt` | 30 秒左右的中文示例文案 |

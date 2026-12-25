@@ -11,11 +11,14 @@
   python tts_demo.py --file sample_script.txt --voice yunxi --speed 1.2
   python tts_demo.py --backend kokoro --voice zm_010 --speed 0.9 --text "你好"
   python tts_demo.py --list-voices --backend edge
+
+网页界面见 app.py。
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import os
 import sys
 import time
@@ -58,6 +61,10 @@ BACKENDS = {
     "kokoro": {"voices": KOKORO_VOICES, "default": "zf_001", "ext": ".wav"},
     "cosyvoice": {"voices": COSYVOICE_VOICES, "default": "longanyang", "ext": ".mp3"},
 }
+
+
+class TTSError(Exception):
+    """合成失败时抛出，消息是可以直接展示给用户的中文说明。"""
 
 
 def resolve_voice(backend: str, voice: str | None) -> str:
@@ -111,7 +118,9 @@ def _download(url: str, dest: Path) -> None:
     tmp.rename(dest)
 
 
-def synth_kokoro(text: str, voice: str, speed: float, out: Path) -> dict:
+@functools.lru_cache(maxsize=1)
+def _load_kokoro():
+    """加载模型和音素转换器；只加载一次，网页界面连续合成时不用重复等待。"""
     try:
         import contextlib
         import io
@@ -119,11 +128,12 @@ def synth_kokoro(text: str, voice: str, speed: float, out: Path) -> dict:
 
         import jieba
         import onnxruntime
-        import soundfile as sf
         from kokoro_onnx import Kokoro
         from misaki import zh
     except ImportError as e:
-        sys.exit(f"缺少 kokoro 后端的依赖（{e.name}）。请先运行：pip install -r requirements-kokoro.txt（需要 Python 3.10 ~ 3.12）")
+        raise TTSError(
+            f"缺少 kokoro 后端的依赖（{e.name}）。请先运行：pip install -r requirements-kokoro.txt（需要 Python 3.10 ~ 3.12）"
+        ) from e
 
     onnxruntime.set_default_logger_severity(3)  # 屏蔽加载模型时的无害警告
     model_dir = Path(os.getenv("KOKORO_MODEL_DIR") or ROOT / "models")
@@ -133,11 +143,18 @@ def synth_kokoro(text: str, voice: str, speed: float, out: Path) -> dict:
             _download(KOKORO_BASE + p.name, p)
 
     kokoro = Kokoro(str(paths["model"]), str(paths["voices"]))
-    if voice not in kokoro.get_voices():
-        sys.exit(f"kokoro 没有音色 {voice!r}。用 --list-voices --backend kokoro 查看可用音色。")
     jieba.setLogLevel(logging.WARNING)
     with contextlib.redirect_stdout(io.StringIO()):  # 屏蔽 misaki 初始化时的提示
         g2p = zh.ZHG2P(version="1.1")
+    return kokoro, g2p
+
+
+def synth_kokoro(text: str, voice: str, speed: float, out: Path) -> dict:
+    kokoro, g2p = _load_kokoro()
+    import soundfile as sf
+
+    if voice not in kokoro.get_voices():
+        raise TTSError(f"kokoro 没有音色 {voice!r}。用 --list-voices --backend kokoro 查看可用音色。")
     phonemes, _ = g2p(text)  # 中文文本 -> 音素（纯中文效果最好，夹杂的英文可能被跳过）
     samples, sample_rate = kokoro.create(phonemes, voice=voice, speed=speed, is_phonemes=True)
     sf.write(str(out), samples, sample_rate)
@@ -151,14 +168,14 @@ def synth_cosyvoice(text: str, voice: str, speed: float, out: Path) -> dict:
     api_key = os.getenv("DASHSCOPE_API_KEY")
     workspace = os.getenv("DASHSCOPE_WORKSPACE_ID")
     if not api_key or not workspace:
-        sys.exit(
+        raise TTSError(
             "cosyvoice 后端需要环境变量 DASHSCOPE_API_KEY 和 DASHSCOPE_WORKSPACE_ID。\n"
-            "请复制 .env.example 为 .env 并填写，或改用无需 key 的后端：--backend edge"
+            "请复制 .env.example 为 .env 并填写，或改用无需 key 的后端：edge"
         )
     try:
         import dashscope
-    except ImportError:
-        sys.exit("缺少 dashscope。请先运行：pip install -r requirements-cosyvoice.txt")
+    except ImportError as e:
+        raise TTSError("缺少 dashscope。请先运行：pip install -r requirements-cosyvoice.txt") from e
 
     client = dashscope.Client(
         api_key=api_key,
@@ -179,6 +196,74 @@ def synth_cosyvoice(text: str, voice: str, speed: float, out: Path) -> dict:
 SYNTH = {"edge": synth_edge, "kokoro": synth_kokoro, "cosyvoice": synth_cosyvoice}
 
 
+def load_env() -> None:
+    """可选：自动读取项目目录下的 .env。"""
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(ROOT / ".env")
+    except ImportError:
+        pass
+
+
+def synthesize(text: str, backend: str = "edge", voice: str | None = None, speed: float = 1.0, out: Path | None = None) -> dict:
+    """把文本合成为语音文件。命令行和网页界面共用这一个入口。
+
+    返回 {"path", "backend", "voice", "speed", "chars", "elapsed_s"}，
+    另外按后端可能带 "first_audio_s"（首包延迟）或 "duration_s"（音频时长）。
+    失败时抛出 TTSError。
+    """
+    text = (text or "").strip()
+    if not text:
+        raise TTSError("文本为空")
+    if backend not in BACKENDS:
+        raise TTSError(f"未知后端 {backend!r}，可选：{', '.join(BACKENDS)}")
+    if not SPEED_MIN <= speed <= SPEED_MAX:
+        raise TTSError(f"语速需在 {SPEED_MIN} ~ {SPEED_MAX} 之间")
+
+    cfg = BACKENDS[backend]
+    voice = resolve_voice(backend, voice)
+    out = Path(out) if out else ROOT / "outputs" / f"{backend}_{voice}_{speed:g}x{cfg['ext']}"
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    start = time.perf_counter()
+    try:
+        info = SYNTH[backend](text, voice, speed, out)
+    except TTSError:
+        raise
+    except Exception as e:  # 网络错误、音色不存在、鉴权失败等
+        if out.exists() and out.stat().st_size == 0:
+            out.unlink()
+        raise TTSError(f"合成失败（{backend}）：{type(e).__name__}: {e}") from e
+    if not out.exists() or out.stat().st_size == 0:
+        raise TTSError("合成失败：没有收到音频数据。")
+    return {
+        "path": out,
+        "backend": backend,
+        "voice": voice,
+        "speed": speed,
+        "chars": len(text),
+        "elapsed_s": time.perf_counter() - start,
+        **info,
+    }
+
+
+def describe(result: dict) -> str:
+    """把 synthesize() 的结果整理成一行说明。"""
+    parts = [
+        f"后端 {result['backend']}",
+        f"音色 {result['voice']}",
+        f"语速 {result['speed']:g}x",
+        f"{result['chars']} 字",
+        f"总耗时 {result['elapsed_s']:.2f}s",
+    ]
+    if result.get("first_audio_s") is not None:
+        parts.append(f"首包 {result['first_audio_s']:.2f}s")
+    if result.get("duration_s"):
+        parts.append(f"音频时长 {result['duration_s']:.1f}s")
+    return " | ".join(parts)
+
+
 # ----------------------------------------------------------------------------
 # 命令行
 # ----------------------------------------------------------------------------
@@ -196,13 +281,7 @@ def list_voices(backend: str) -> None:
 
 
 def main() -> None:
-    try:  # 可选：自动读取项目目录下的 .env
-        from dotenv import load_dotenv
-
-        load_dotenv(ROOT / ".env")
-    except ImportError:
-        pass
-
+    load_env()
     p = argparse.ArgumentParser(description="中文语音生成 demo：文本 -> 语音文件，可调语速和音色")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--text", help="要合成的文本")
@@ -217,41 +296,22 @@ def main() -> None:
     if args.list_voices:
         return list_voices(args.backend)
     if args.file:
-        text = args.file.read_text(encoding="utf-8").strip()
+        text = args.file.read_text(encoding="utf-8")
     elif args.text:
-        text = args.text.strip()
+        text = args.text
     else:
         p.error("请用 --text 或 --file 提供要合成的文本")
-    if not text:
-        p.error("文本为空")
     if not SPEED_MIN <= args.speed <= SPEED_MAX:
         p.error(f"--speed 需在 {SPEED_MIN} ~ {SPEED_MAX} 之间")
-
-    cfg = BACKENDS[args.backend]
-    voice = resolve_voice(args.backend, args.voice)
-    out = args.out or ROOT / "outputs" / f"{args.backend}_{voice}_{args.speed:g}x{cfg['ext']}"
-    if args.backend == "edge" and out.suffix.lower() != ".mp3":
+    if args.backend == "edge" and args.out and args.out.suffix.lower() != ".mp3":
         print("提示：edge 后端输出的是 MP3 数据，建议使用 .mp3 扩展名。", file=sys.stderr)
-    out.parent.mkdir(parents=True, exist_ok=True)
 
-    start = time.perf_counter()
     try:
-        info = SYNTH[args.backend](text, voice, args.speed, out)
-    except Exception as e:  # 网络错误、音色不存在、鉴权失败等
-        if out.exists() and out.stat().st_size == 0:
-            out.unlink()
-        sys.exit(f"合成失败（{args.backend}）：{type(e).__name__}: {e}")
-    elapsed = time.perf_counter() - start
-
-    if not out.exists() or out.stat().st_size == 0:
-        sys.exit("合成失败：没有收到音频数据。")
-    parts = [f"后端 {args.backend}", f"音色 {voice}", f"语速 {args.speed:g}x", f"{len(text)} 字", f"总耗时 {elapsed:.2f}s"]
-    if info.get("first_audio_s") is not None:
-        parts.append(f"首包 {info['first_audio_s']:.2f}s")
-    if info.get("duration_s"):
-        parts.append(f"音频时长 {info['duration_s']:.1f}s")
-    print("✓ " + out.as_posix())
-    print("  " + " | ".join(parts))
+        result = synthesize(text, args.backend, args.voice, args.speed, args.out)
+    except TTSError as e:
+        sys.exit(str(e))
+    print("✓ " + result["path"].as_posix())
+    print("  " + describe(result))
 
 
 if __name__ == "__main__":
